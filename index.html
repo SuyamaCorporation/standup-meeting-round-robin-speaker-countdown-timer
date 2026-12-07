@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>スタンドアップ会議 ラウンドロビン タイマー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  @keyframes pulse-ring {
+    0% { transform: scale(0.95); opacity: 0.7; }
+    70% { transform: scale(1.05); opacity: 0.3; }
+    100% { transform: scale(0.95); opacity: 0.7; }
+  }
+  .pulse-ring { animation: pulse-ring 2s ease-in-out infinite; }
+  @keyframes spin-slow { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  .timer-green { background: radial-gradient(circle, #064e3b, #065f46); box-shadow: 0 0 60px #10b98155; }
+  .timer-yellow { background: radial-gradient(circle, #78350f, #92400e); box-shadow: 0 0 60px #f59e0b55; }
+  .timer-red { background: radial-gradient(circle, #7f1d1d, #991b1b); box-shadow: 0 0 60px #ef444455; }
+  .timer-idle { background: radial-gradient(circle, #1e1b4b, #312e81); box-shadow: 0 0 40px #6366f155; }
+</style>
+</head>
+<body class="bg-gray-950 text-white min-h-screen font-sans">
+
+<div id="app" class="max-w-2xl mx-auto px-4 py-6">
+
+  <!-- Header -->
+  <div class="text-center mb-6">
+    <h1 class="text-2xl font-bold text-indigo-300">🎙️ スタンドアップ ラウンドロビン</h1>
+    <p class="text-gray-400 text-sm mt-1">チームの順番発言タイマー</p>
+  </div>
+
+  <!-- Setup Screen -->
+  <div id="screen-setup">
+    <!-- Member Config -->
+    <div class="bg-gray-900 rounded-2xl p-5 mb-4 border border-gray-800">
+      <h2 class="text-lg font-semibold text-indigo-300 mb-3">👥 メンバー設定</h2>
+      <div class="flex gap-2 mb-3">
+        <input id="memberInput" type="text" placeholder="名前を入力..." maxlength="20"
+          class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+          aria-label="メンバー名入力">
+        <button onclick="addMember()" class="bg-indigo-600 hover:bg-indigo-500 px-4 py-2 rounded-lg text-sm font-medium transition-colors">追加</button>
+      </div>
+      <ul id="memberList" class="space-y-2 min-h-[40px]" role="list" aria-label="メンバーリスト"></ul>
+      <p class="text-xs text-gray-500 mt-2">最大10名まで追加できます</p>
+    </div>
+
+    <!-- Timer Config -->
+    <div class="bg-gray-900 rounded-2xl p-5 mb-4 border border-gray-800">
+      <h2 class="text-lg font-semibold text-indigo-300 mb-3">⏱️ タイマー設定</h2>
+      <div class="flex items-center gap-4">
+        <label class="text-sm text-gray-300" for="timeLimitInput">1人あたりの時間:</label>
+        <input id="timeLimitInput" type="number" min="30" max="180" value="90"
+          class="w-24 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-center focus:outline-none focus:border-indigo-500"
+          aria-label="1人あたりの制限時間（秒）">
+        <span class="text-sm text-gray-400">秒 (30〜180)</span>
+      </div>
+    </div>
+
+    <div class="flex gap-3">
+      <button onclick="shuffleMembers()" class="flex-1 bg-gray-700 hover:bg-gray-600 py-3 rounded-xl font-semibold transition-colors text-sm">🔀 シャッフル</button>
+      <button onclick="startMeeting()" id="startBtn" class="flex-1 bg-indigo-600 hover:bg-indigo-500 py-3 rounded-xl font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed" disabled>▶ 会議を開始</button>
+    </div>
+    <button onclick="loadSavedConfig()" class="w-full mt-2 text-xs text-indigo-400 hover:text-indigo-300 py-2">💾 前回の設定を読み込む</button>
+  </div>
+
+  <!-- Running Screen -->
+  <div id="screen-running" class="hidden">
+    <!-- Total elapsed -->
+    <div class="text-center mb-3">
+      <span class="text-xs text-gray-400">会議経過時間:</span>
+      <span id="totalElapsed" class="text-sm font-mono text-gray-300 ml-2">0:00</span>
+    </div>
+
+    <!-- Progress -->
+    <div class="flex gap-1 mb-5" id="progressDots" role="progressbar" aria-label="スピーカー進行状況"></div>
+
+    <!-- Timer Circle -->
+    <div class="flex justify-center mb-5">
+      <div id="timerCircle" class="timer-idle relative w-56 h-56 rounded-full flex flex-col items-center justify-center transition-all duration-500">
+        <div id="speakerName" class="text-xl font-bold text-white text-center px-4 leading-tight mb-1"></div>
+        <div id="countdownDisplay" class="text-5xl font-mono font-black text-white">--</div>
+        <div class="text-xs text-gray-300 mt-1">残り時間</div>
+      </div>
+    </div>
+
+    <!-- Queue -->
+    <div class="bg-gray-900 rounded-xl p-4 mb-4 border border-gray-800">
+      <div class="text-xs text-gray-400 mb-2">発言順</div>
+      <div id="speakerQueue" class="flex flex-wrap gap-2"></div>
+    </div>
+
+    <!-- Controls -->
+    <div class="flex gap-3">
+      <button onclick="togglePause()" id="pauseBtn" class="flex-1 bg-yellow-600 hover:bg-yellow-500 py-3 rounded-xl font-bold transition-colors">⏸ 一時停止</button>
+      <button onclick="nextSpeaker()" class="flex-1 bg-indigo-600 hover:bg-indigo-500 py-3 rounded-xl font-bold transition-colors">次へ ▶▶</button>
+    </div>
+    <button onclick="endMeeting()" class="w-full mt-2 bg-gray-700 hover:bg-gray-600 py-2 rounded-xl text-sm transition-colors">会議を終了</button>
+  </div>
+
+  <!-- End Screen -->
+  <div id="screen-end" class="hidden">
+    <div class="text-center mb-5">
+      <div class="text-5xl mb-2">🎉</div>
+      <h2 class="text-2xl font-bold text-indigo-300">会議終了！</h2>
+      <p class="text-gray-400 text-sm mt-1" id="endTotalTime"></p>
+    </div>
+    <div class="bg-gray-900 rounded-2xl p-5 border border-gray-800 mb-4">
+      <h3 class="text-sm font-semibold text-gray-300 mb-3">📊 各メンバーの発言時間</h3>
+      <div id="endStats" class="space-y-2"></div>
+    </div>
+    <button onclick="resetMeeting()" class="w-full bg-indigo-600 hover:bg-indigo-500 py-3 rounded-xl font-bold transition-colors">🔄 もう一度</button>
+  </div>
+
+</div>
+
+<script>
+const LS_KEY = 'standup_config';
+let members = [];
+let order = [];
+let currentIdx = 0;
+let timeLimit = 90;
+let countdownVal = 90;
+let timer = null;
+let totalTimer = null;
+let totalSecs = 0;
+let isPaused = false;
+let usedTimes = {};
+let speakerStart = 0;
+
+function saveMemberInput(e) {
+  if (e.key === 'Enter') addMember();
+}
+document.getElementById('memberInput').addEventListener('keydown', saveMemberInput);
+
+function addMember() {
+  if (members.length >= 10) return;
+  const val = document.getElementById('memberInput').value.trim();
+  if (!val) return;
+  if (members.includes(val)) { alert('同じ名前は追加できません'); return; }
+  members.push(val);
+  document.getElementById('memberInput').value = '';
+  renderMemberList();
+  updateStartBtn();
+  saveConfig();
+}
+
+function removeMember(name) {
+  members = members.filter(m => m !== name);
+  renderMemberList();
+  updateStartBtn();
+  saveConfig();
+}
+
+function renderMemberList() {
+  const ul = document.getElementById('memberList');
+  ul.innerHTML = '';
+  members.forEach((m, i) => {
+    const li = document.createElement('li');
+    li.className = 'flex items-center justify-between bg-gray-800 rounded-lg px-3 py-2 text-sm';
+    const span = document.createElement('span');
+    span.textContent = `${i+1}. ${m}`;
+    const btn = document.createElement('button');
+    btn.textContent = '✕';
+    btn.className = 'text-gray-500 hover:text-red-400 transition-colors ml-2';
+    btn.setAttribute('aria-label', `${m}を削除`);
+    btn.onclick = () => removeMember(m);
+    li.appendChild(span);
+    li.appendChild(btn);
+    ul.appendChild(li);
+  });
+}
+
+function updateStartBtn() {
+  document.getElementById('startBtn').disabled = members.length < 1;
+}
+
+function shuffleMembers() {
+  for (let i = members.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [members[i], members[j]] = [members[j], members[i]];
+  }
+  renderMemberList();
+  saveConfig();
+}
+
+function saveConfig() {
+  const tl = parseInt(document.getElementById('timeLimitInput').value) || 90;
+  localStorage.setItem(LS_KEY, JSON.stringify({ members, timeLimit: tl }));
+}
+
+function loadSavedConfig() {
+  const raw = localStorage.getItem(LS_KEY);
+  if (!raw) { alert('保存された設定はありません'); return; }
+  const data = JSON.parse(raw);
+  members = data.members || [];
+  document.getElementById('timeLimitInput').value = data.timeLimit || 90;
+  renderMemberList();
+  updateStartBtn();
+}
+
+function startMeeting() {
+  timeLimit = Math.min(180, Math.max(30, parseInt(document.getElementById('timeLimitInput').value) || 90));
+  saveConfig();
+  order = [...members];
+  currentIdx = 0;
+  usedTimes = {};
+  members.forEach(m => usedTimes[m] = 0);
+  totalSecs = 0;
+  document.getElementById('screen-setup').classList.add('hidden');
+  document.getElementById('screen-running').classList.remove('hidden');
+  startTotalTimer();
+  loadSpeaker();
+}
+
+function startTotalTimer() {
+  totalTimer = setInterval(() => {
+    totalSecs++;
+    const m = Math.floor(totalSecs / 60);
+    const s = totalSecs % 60;
+    document.getElementById('totalElapsed').textContent = `${m}:${s.toString().padStart(2,'0')}`;
+  }, 1000);
+}
+
+function loadSpeaker() {
+  if (currentIdx >= order.length) { endMeeting(); return; }
+  const name = order[currentIdx];
+  countdownVal = timeLimit;
+  isPaused = false;
+  speakerStart = Date.now();
+  document.getElementById('pauseBtn').textContent = '⏸ 一時停止';
+  document.getElementById('speakerName').textContent = name;
+  updateTimerDisplay();
+  renderProgressDots();
+  renderQueue();
+  if (timer) clearInterval(timer);
+  timer = setInterval(tick, 1000);
+}
+
+function tick() {
+  if (isPaused) return;
+  countdownVal--;
+  updateTimerDisplay();
+  if (countdownVal <= 0) {
+    clearInterval(timer);
+    recordTime();
+    setTimeout(() => nextSpeaker(), 500);
+  }
+}
+
+function recordTime() {
+  const elapsed = Math.round((Date.now() - speakerStart) / 1000);
+  usedTimes[order[currentIdx]] = Math.min(elapsed, timeLimit + 5);
+}
+
+function updateTimerDisplay() {
+  const el = document.getElementById('countdownDisplay');
+  const circle = document.getElementById('timerCircle');
+  const pct = countdownVal / timeLimit;
+  el.textContent = countdownVal;
+  circle.className = circle.className.replace(/timer-\w+/g, '');
+  if (pct > 0.25) {
+    circle.classList.add('timer-green');
+  } else if (pct > 0.10) {
+    circle.classList.add('timer-yellow');
+  } else {
+    circle.classList.add('timer-red');
+  }
+}
+
+function renderProgressDots() {
+  const container = document.getElementById('progressDots');
+  container.innerHTML = '';
+  order.forEach((_, i) => {
+    const dot = document.createElement('div');
+    dot.className = 'flex-1 h-2 rounded-full transition-all duration-300 ';
+    if (i < currentIdx) dot.className += 'bg-green-500';
+    else if (i === currentIdx) dot.className += 'bg-indigo-400';
+    else dot.className += 'bg-gray-700';
+    container.appendChild(dot);
+  });
+}
+
+function renderQueue() {
+  const container = document.getElementById('speakerQueue');
+  container.innerHTML = '';
+  order.forEach((name, i) => {
+    const chip = document.createElement('div');
+    chip.className = 'px-3 py-1 rounded-full text-sm font-medium ';
+    if (i < currentIdx) chip.className += 'bg-green-900 text-green-300 line-through';
+    else if (i === currentIdx) chip.className += 'bg-indigo-600 text-white ring-2 ring-indigo-400';
+    else chip.className += 'bg-gray-800 text-gray-400';
+    chip.textContent = name;
+    container.appendChild(chip);
+  });
+}
+
+function togglePause() {
+  isPaused = !isPaused;
+  document.getElementById('pauseBtn').textContent = isPaused ? '▶ 再開' : '⏸ 一時停止';
+  if (isPaused) speakerStart -= (countdownVal - countdownVal); // freeze
+}
+
+function nextSpeaker() {
+  recordTime();
+  clearInterval(timer);
+  currentIdx++;
+  if (currentIdx >= order.length) { endMeeting(); return; }
+  loadSpeaker();
+}
+
+function endMeeting() {
+  clearInterval(timer);
+  clearInterval(totalTimer);
+  if (currentIdx < order.length) recordTime();
+  document.getElementById('screen-running').classList.add('hidden');
+  document.getElementById('screen-end').classList.remove('hidden');
+  const m = Math.floor(totalSecs / 60);
+  const s = totalSecs % 60;
+  document.getElementById('endTotalTime').textContent = `合計会議時間: ${m}分${s}秒`;
+  const stats = document.getElementById('endStats');
+  stats.innerHTML = '';
+  order.forEach(name => {
+    const t = usedTimes[name] || 0;
+    const pct = Math.round((t / timeLimit) * 100);
+    const row = document.createElement('div');
+    row.className = 'flex items-center gap-3';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'w-24 text-sm text-gray-300 truncate';
+    nameEl.textContent = name;
+    const barWrap = document.createElement('div');
+    barWrap.className = 'flex-1 bg-gray-700 rounded-full h-3';
+    const bar = document.createElement('div');
+    bar.className = 'h-3 rounded-full ' + (pct > 90 ? 'bg-red-500' : pct > 60 ? 'bg-yellow-500' : 'bg-green-500');
+    bar.style.width = Math.min(100, pct) + '%';
+    barWrap.appendChild(bar);
+    const timeEl = document.createElement('div');
+    timeEl.className = 'text-xs text-gray-400 w-12 text-right font-mono';
+    timeEl.textContent = t + 's';
+    row.appendChild(nameEl);
+    row.appendChild(barWrap);
+    row.appendChild(timeEl);
+    stats.appendChild(row);
+  });
+}
+
+function resetMeeting() {
+  currentIdx = 0;
+  document.getElementById('screen-end').classList.add('hidden');
+  document.getElementById('screen-setup').classList.remove('hidden');
+  document.getElementById('timerCircle').className = 'timer-idle relative w-56 h-56 rounded-full flex flex-col items-center justify-center transition-all duration-500';
+  document.getElementById('countdownDisplay').textContent = '--';
+  document.getElementById('speakerName').textContent = '';
+}
+
+// Init
+renderMemberList();
+updateStartBtn();
+</script>
+</body>
+</html>
